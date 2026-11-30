@@ -31,7 +31,7 @@ func TraverseAndEvaluateWithVars(node interface{}, input interface{}, variables 
 	return traverseAndEvaluate(node, input, variables)
 }
 
-// TraverseAndEvaluate recursively processes and evaluates all expressions in a JSON-like structure
+// TraverseAndEvaluate recursively evaluates expressions without modifying the template.
 func TraverseAndEvaluate(node interface{}, input interface{}, nodeContext context.Context) (interface{}, error) {
 	return TraverseAndEvaluateWithVars(node, input, map[string]interface{}{}, nodeContext)
 }
@@ -39,26 +39,32 @@ func TraverseAndEvaluate(node interface{}, input interface{}, nodeContext contex
 func traverseAndEvaluate(node interface{}, input interface{}, variables map[string]interface{}) (interface{}, error) {
 	switch v := node.(type) {
 	case map[string]interface{}:
-		// Traverse map
+		if v == nil {
+			return v, nil
+		}
+		result := make(map[string]interface{}, len(v))
 		for key, value := range v {
 			evaluatedValue, err := traverseAndEvaluate(value, input, variables)
 			if err != nil {
 				return nil, err
 			}
-			v[key] = evaluatedValue
+			result[key] = evaluatedValue
 		}
-		return v, nil
+		return result, nil
 
 	case []interface{}:
-		// Traverse array
+		if v == nil {
+			return v, nil
+		}
+		result := make([]interface{}, len(v))
 		for i, value := range v {
 			evaluatedValue, err := traverseAndEvaluate(value, input, variables)
 			if err != nil {
 				return nil, err
 			}
-			v[i] = evaluatedValue
+			result[i] = evaluatedValue
 		}
-		return v, nil
+		return result, nil
 
 	case string:
 		// Check if the string is a runtime expression (e.g., ${ .some.path })

@@ -52,11 +52,9 @@ type ForTaskRunner struct {
 }
 
 func (f *ForTaskRunner) Run(input interface{}, taskSupport TaskSupport) (interface{}, error) {
-	defer func() {
-		// clear local variables
-		taskSupport.RemoveLocalExprVars(f.Task.For.Each, f.Task.For.At)
-	}()
-	f.sanitizeFor()
+	each := sanitizeForVariable(f.Task.For.Each, forTaskDefaultEach)
+	at := sanitizeForVariable(f.Task.For.At, forTaskDefaultAt)
+	defer taskSupport.RemoveLocalExprVars(each, at)
 	var inValue interface{}
 	if f.Task.For.In != nil {
 		inValue = f.Task.For.In.GetValue()
@@ -73,7 +71,7 @@ func (f *ForTaskRunner) Run(input interface{}, taskSupport TaskSupport) (interfa
 		for i := 0; i < rv.Len(); i++ {
 			item := rv.Index(i).Interface()
 
-			if forOutput, err = f.processForItem(i, item, taskSupport, forOutput); err != nil {
+			if forOutput, err = f.processForItem(i, item, taskSupport, forOutput, each, at); err != nil {
 				return nil, err
 			}
 			if f.Task.While != "" {
@@ -89,7 +87,7 @@ func (f *ForTaskRunner) Run(input interface{}, taskSupport TaskSupport) (interfa
 	case reflect.Invalid:
 		return input, nil
 	default:
-		if forOutput, err = f.processForItem(0, in, taskSupport, forOutput); err != nil {
+		if forOutput, err = f.processForItem(0, in, taskSupport, forOutput, each, at); err != nil {
 			return nil, err
 		}
 	}
@@ -97,10 +95,10 @@ func (f *ForTaskRunner) Run(input interface{}, taskSupport TaskSupport) (interfa
 	return forOutput, nil
 }
 
-func (f *ForTaskRunner) processForItem(idx int, item interface{}, taskSupport TaskSupport, forOutput interface{}) (interface{}, error) {
+func (f *ForTaskRunner) processForItem(idx int, item interface{}, taskSupport TaskSupport, forOutput interface{}, each, at string) (interface{}, error) {
 	forVars := map[string]interface{}{
-		f.Task.For.At:   idx,
-		f.Task.For.Each: item,
+		at:   idx,
+		each: item,
 	}
 	// Instead of Set, we Add since other tasks in this very same context might be adding variables to the context
 	taskSupport.AddLocalExprVars(forVars)
@@ -114,23 +112,15 @@ func (f *ForTaskRunner) processForItem(idx int, item interface{}, taskSupport Ta
 	return forOutput, nil
 }
 
-func (f *ForTaskRunner) sanitizeFor() {
-	f.Task.For.Each = strings.TrimSpace(f.Task.For.Each)
-	f.Task.For.At = strings.TrimSpace(f.Task.For.At)
-
-	if f.Task.For.Each == "" {
-		f.Task.For.Each = forTaskDefaultEach
+func sanitizeForVariable(name, fallback string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fallback
 	}
-	if f.Task.For.At == "" {
-		f.Task.For.At = forTaskDefaultAt
+	if !strings.HasPrefix(name, "$") {
+		name = "$" + name
 	}
-
-	if !strings.HasPrefix(f.Task.For.Each, "$") {
-		f.Task.For.Each = "$" + f.Task.For.Each
-	}
-	if !strings.HasPrefix(f.Task.For.At, "$") {
-		f.Task.For.At = "$" + f.Task.For.At
-	}
+	return name
 }
 
 func (f *ForTaskRunner) GetTaskName() string {

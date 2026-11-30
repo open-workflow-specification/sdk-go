@@ -245,7 +245,7 @@ func (d *DoTaskRunner) processTaskExport(task *model.TaskBase, taskOutput interf
 	}
 
 	if err = utils.ValidateSchema(output, task.Export.Schema, taskName); err != nil {
-		return nil
+		return err
 	}
 
 	taskSupport.SetWorkflowInstanceCtx(output)

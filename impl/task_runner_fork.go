@@ -16,6 +16,7 @@ package impl
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -54,19 +55,21 @@ func (f ForkTaskRunner) GetTaskName() string {
 }
 
 func (f ForkTaskRunner) Run(input interface{}, parentSupport TaskSupport) (interface{}, error) {
-	cancelCtx, cancel := context.WithCancel(parentSupport.GetContext())
+	parentCtx := parentSupport.GetContext()
+	cancelCtx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
 	n := len(f.BranchRunners)
 	results := make([]interface{}, n)
 	errs := make(chan error, n)
-	done := make(chan struct{})
-	resultCh := make(chan interface{}, 1)
+	type branchResult struct {
+		output interface{}
+		err    error
+	}
+	// Each branch can report after the competing fork has already returned.
+	resultCh := make(chan branchResult, n)
 
-	var (
-		wg   sync.WaitGroup
-		once sync.Once // <-- declare a Once
-	)
+	var wg sync.WaitGroup
 
 	for i, runner := range f.BranchRunners {
 		wg.Add(1)
@@ -82,32 +85,31 @@ func (f ForkTaskRunner) Run(input interface{}, parentSupport TaskSupport) (inter
 			}
 
 			out, err := runner.Run(input, branchSupport)
+			if f.Task.Fork.Compete {
+				resultCh <- branchResult{output: out, err: err}
+				return
+			}
 			if err != nil {
 				errs <- err
 				return
 			}
 			results[i] = out
-
-			if f.Task.Fork.Compete {
-				select {
-				case resultCh <- out:
-					once.Do(func() {
-						cancel()    // **signal cancellation** to all other branches
-						close(done) // signal we have a winner
-					})
-				default:
-				}
-			}
 		}(i, runner)
 	}
 
 	if f.Task.Fork.Compete {
+		var result branchResult
 		select {
-		case <-done:
-			return <-resultCh, nil
-		case err := <-errs:
-			return nil, err
+		case result = <-resultCh:
+		case <-parentCtx.Done():
 		}
+		if err := parentCtx.Err(); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				return nil, model.NewErrTimeout(err, f.TaskName)
+			}
+			return nil, model.NewErrRuntime(err, f.TaskName)
+		}
+		return result.output, result.err
 	}
 
 	wg.Wait()

@@ -163,7 +163,9 @@ func (tl *TaskList) Next(currentIdx int) (int, *TaskItem) {
 		if then.IsTermination() {
 			return -1, nil
 		}
-		return tl.KeyAndIndex(then.Value)
+		if then.Value != string(FlowDirectiveContinue) {
+			return tl.KeyAndIndex(then.Value)
+		}
 	}
 
 	// Proceed sequentially if no 'then' is specified

@@ -104,6 +104,15 @@ func (d *DoTaskRunner) runTasks(input interface{}, taskSupport TaskSupport) (out
 			}
 			taskSupport.SetTaskStatus(currentTask.Key, ctx.CompletedStatus)
 
+			if flowDirective.Value == string(model.FlowDirectiveContinue) {
+				idx++
+				if idx >= len(*d.TaskList) {
+					return output, nil
+				}
+				currentTask = (*d.TaskList)[idx]
+				continue
+			}
+
 			// Process FlowDirective: update idx/currentTask accordingly
 			idx, currentTask = d.TaskList.KeyAndIndex(flowDirective.Value)
 			if currentTask == nil {

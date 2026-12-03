@@ -33,7 +33,15 @@ func NewTaskRunner(taskName string, task model.Task, workflowDef *model.Workflow
 	case *model.RaiseTask:
 		return NewRaiseTaskRunner(taskName, t, workflowDef)
 	case *model.DoTask:
-		return NewDoTaskRunner(t.Do)
+		if t == nil {
+			return nil, model.NewErrValidation(fmt.Errorf("invalid Do task %s", taskName), taskName)
+		}
+		runner, err := NewDoTaskRunner(t.Do)
+		if err == nil {
+			runner.nested = true
+			runner.name = taskName
+		}
+		return runner, err
 	case *model.ForTask:
 		return NewForTaskRunner(taskName, t)
 	case *model.CallHTTP:
@@ -55,17 +63,30 @@ func NewDoTaskRunner(taskList *model.TaskList) (*DoTaskRunner, error) {
 
 type DoTaskRunner struct {
 	TaskList *model.TaskList
+	nested   bool
+	scope    string
+	offset   int
+	name     string
 }
 
 func (d *DoTaskRunner) Run(input interface{}, taskSupport TaskSupport) (output interface{}, err error) {
-	if d.TaskList == nil {
+	if d.TaskList == nil || len(*d.TaskList) == 0 {
 		return input, nil
+	}
+	if d.nested {
+		restore := ctx.PushTaskContext(taskSupport.GetContext())
+		defer func() {
+			_, ended := workflowEndOutput(err)
+			if err == nil || ended {
+				restore()
+			}
+		}()
 	}
 	return d.runTasks(input, taskSupport)
 }
 
 func (d *DoTaskRunner) GetTaskName() string {
-	return ""
+	return d.name
 }
 
 // runTasks runs all defined tasks sequentially.
@@ -77,19 +98,34 @@ func (d *DoTaskRunner) runTasks(input interface{}, taskSupport TaskSupport) (out
 
 	idx := 0
 	currentTask := (*d.TaskList)[idx]
+	scope := d.scope
+	if scope == "" {
+		scope = "/do"
+	}
+	if d.nested {
+		scope = taskSupport.GetTaskReference() + scope
+	}
 
 	for currentTask != nil {
+		if contextErr := taskSupport.GetContext().Err(); contextErr != nil {
+			return nil, wrapContextError(contextErr, currentTask.Key)
+		}
 		if err = taskSupport.SetTaskDef(currentTask); err != nil {
 			return nil, err
 		}
-		if err = taskSupport.SetTaskReferenceFromName(currentTask.Key); err != nil {
+		reference := fmt.Sprintf("%s/%d/%s", scope, idx+d.offset, escapeJSONPointerToken(currentTask.Key))
+		if err = setTaskReference(taskSupport, currentTask.Key, reference); err != nil {
 			return nil, err
 		}
 
 		if shouldRun, err := d.shouldRunTask(input, taskSupport, currentTask); err != nil {
 			return output, err
 		} else if !shouldRun {
-			idx, currentTask = d.TaskList.Next(idx)
+			idx++
+			if idx >= len(*d.TaskList) {
+				return output, nil
+			}
+			currentTask = (*d.TaskList)[idx]
 			continue
 		}
 
@@ -97,12 +133,28 @@ func (d *DoTaskRunner) runTasks(input interface{}, taskSupport TaskSupport) (out
 
 		// Check if this task is a SwitchTask and handle it
 		if switchTask, ok := currentTask.Task.(*model.SwitchTask); ok {
-			flowDirective, err := d.evaluateSwitchTask(input, taskSupport, currentTask.Key, switchTask)
+			var flowDirective *model.FlowDirective
+			runner := &switchTaskRunner{
+				name: currentTask.Key,
+				run: func(in interface{}, support TaskSupport) (interface{}, error) {
+					var runErr error
+					flowDirective, runErr = d.evaluateSwitchTask(in, support, currentTask.Key, switchTask)
+					return in, runErr
+				},
+			}
+			output, err = d.runTask(input, taskSupport, runner, currentTask)
 			if err != nil {
 				taskSupport.SetTaskStatus(currentTask.Key, ctx.FaultedStatus)
 				return output, err
 			}
 			taskSupport.SetTaskStatus(currentTask.Key, ctx.CompletedStatus)
+			input = utils.DeepCloneValue(output)
+			if flowDirective.Value == string(model.FlowDirectiveEnd) {
+				return output, &workflowEnd{output: output}
+			}
+			if flowDirective.Value == string(model.FlowDirectiveExit) {
+				return output, nil
+			}
 
 			if flowDirective.Value == string(model.FlowDirectiveContinue) {
 				idx++
@@ -127,18 +179,44 @@ func (d *DoTaskRunner) runTasks(input interface{}, taskSupport TaskSupport) (out
 		}
 
 		taskSupport.SetTaskStatus(currentTask.Key, ctx.RunningStatus)
-		if output, err = d.runTask(input, taskSupport, runner, currentTask.Task.GetBase()); err != nil {
+		if output, err = d.runTask(input, taskSupport, runner, currentTask); err != nil {
+			if endedOutput, ended := workflowEndOutput(err); ended {
+				taskSupport.SetTaskStatus(currentTask.Key, ctx.CompletedStatus)
+				return endedOutput, err
+			}
 			taskSupport.SetTaskStatus(currentTask.Key, ctx.FaultedStatus)
 			return output, err
 		}
 
 		taskSupport.SetTaskStatus(currentTask.Key, ctx.CompletedStatus)
+		if then := currentTask.GetBase().Then; then != nil && then.Value == string(model.FlowDirectiveEnd) {
+			return output, &workflowEnd{output: output}
+		}
 		input = utils.DeepCloneValue(output)
 		idx, currentTask = d.TaskList.Next(idx)
 	}
 
 	return output, nil
 }
+
+func setTaskReference(support TaskSupport, name, reference string) error {
+	if scoped, ok := support.(interface{ SetTaskReference(string) }); ok {
+		scoped.SetTaskReference(reference)
+		return nil
+	}
+	return support.SetTaskReferenceFromName(name)
+}
+
+type switchTaskRunner struct {
+	name string
+	run  func(interface{}, TaskSupport) (interface{}, error)
+}
+
+func (r *switchTaskRunner) Run(input interface{}, support TaskSupport) (interface{}, error) {
+	return r.run(input, support)
+}
+
+func (r *switchTaskRunner) GetTaskName() string { return r.name }
 
 func (d *DoTaskRunner) shouldRunTask(input interface{}, taskSupport TaskSupport, task *model.TaskItem) (bool, error) {
 	if task.GetBase().If != nil {
@@ -178,8 +256,9 @@ func (d *DoTaskRunner) evaluateSwitchTask(input interface{}, taskSupport TaskSup
 }
 
 // runTask executes an individual task.
-func (d *DoTaskRunner) runTask(input interface{}, taskSupport TaskSupport, runner TaskRunner, task *model.TaskBase) (output interface{}, err error) {
-	taskName := runner.GetTaskName()
+func (d *DoTaskRunner) runTask(input interface{}, taskSupport TaskSupport, runner TaskRunner, item *model.TaskItem) (output interface{}, err error) {
+	task := item.GetBase()
+	taskName := item.Key
 
 	taskSupport.SetTaskStartedAt(time.Now())
 	taskSupport.SetTaskRawInput(input)

@@ -23,11 +23,15 @@ import (
 	"github.com/open-workflow-specification/sdk-go/v4/model"
 )
 
+func escapeJSONPointerToken(token string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(token, "~", "~0"), "/", "~1")
+}
+
 func findJsonPointer(data interface{}, target string, path string) (string, bool) {
 	switch node := data.(type) {
 	case map[string]interface{}:
 		for key, value := range node {
-			newPath := fmt.Sprintf("%s/%s", path, key)
+			newPath := fmt.Sprintf("%s/%s", path, escapeJSONPointerToken(key))
 			if key == target {
 				return newPath, true
 			}
@@ -63,9 +67,24 @@ func GenerateJSONPointer(workflow *model.Workflow, targetNode interface{}) (stri
 	transformedNode := ""
 	switch node := targetNode.(type) {
 	case string:
+		if workflow != nil {
+			if pointer, found := findTaskJSONPointer(workflow.Do, node, "/do"); found {
+				return pointer, nil
+			}
+		}
 		transformedNode = node
 	default:
-		transformedNode = strings.ToLower(reflect.TypeOf(targetNode).Name())
+		targetType := reflect.TypeOf(targetNode)
+		if targetType == nil {
+			return "", fmt.Errorf("target node is nil")
+		}
+		if targetType.Kind() == reflect.Pointer {
+			targetType = targetType.Elem()
+		}
+		transformedNode = strings.ToLower(targetType.Name())
+		if _, ok := jsonMap[transformedNode]; ok {
+			return "/" + escapeJSONPointerToken(transformedNode), nil
+		}
 	}
 
 	// Search for the target node
@@ -75,4 +94,43 @@ func GenerateJSONPointer(workflow *model.Workflow, targetNode interface{}) (stri
 	}
 
 	return jsonPointer, nil
+}
+
+func findTaskJSONPointer(tasks *model.TaskList, target, path string) (string, bool) {
+	if tasks == nil {
+		return "", false
+	}
+	type scope struct {
+		tasks *model.TaskList
+		path  string
+	}
+	for i, item := range *tasks {
+		if item == nil {
+			continue
+		}
+		pointer := fmt.Sprintf("%s/%d/%s", path, i, escapeJSONPointerToken(item.Key))
+		if item.Key == target {
+			return pointer, true
+		}
+		var scopes []scope
+		switch task := item.Task.(type) {
+		case *model.DoTask:
+			scopes = append(scopes, scope{task.Do, pointer + "/do"})
+		case *model.ForTask:
+			scopes = append(scopes, scope{task.Do, pointer + "/do"})
+		case *model.ForkTask:
+			scopes = append(scopes, scope{task.Fork.Branches, pointer + "/fork/branches"})
+		case *model.TryTask:
+			scopes = append(scopes, scope{task.Try, pointer + "/try"})
+			if task.Catch != nil {
+				scopes = append(scopes, scope{task.Catch.Do, pointer + "/catch/do"})
+			}
+		}
+		for _, nested := range scopes {
+			if found, ok := findTaskJSONPointer(nested.tasks, target, nested.path); ok {
+				return found, true
+			}
+		}
+	}
+	return "", false
 }

@@ -22,82 +22,87 @@ import (
 )
 
 func NewRaiseTaskRunner(taskName string, task *model.RaiseTask, workflowDef *model.Workflow) (*RaiseTaskRunner, error) {
-	if err := resolveErrorDefinition(task, workflowDef); err != nil {
+	if task == nil {
+		return nil, model.NewErrValidation(fmt.Errorf("invalid RaiseTask %s", taskName), taskName)
+	}
+	definition, err := resolveErrorDefinition(task, workflowDef)
+	if err != nil {
 		return nil, err
 	}
 
-	if task.Raise.Error.Definition == nil {
+	if definition == nil || definition.Type == nil {
 		return nil, model.NewErrValidation(fmt.Errorf("no raise configuration provided for RaiseTask %s", taskName), taskName)
 	}
 	return &RaiseTaskRunner{
-		Task:     task,
-		TaskName: taskName,
+		Task:       task,
+		TaskName:   taskName,
+		definition: definition,
 	}, nil
 }
 
-// TODO: can e refactored to a definition resolver callable from the context
-func resolveErrorDefinition(t *model.RaiseTask, workflowDef *model.Workflow) error {
-	if workflowDef != nil && t.Raise.Error.Ref != nil {
+func resolveErrorDefinition(t *model.RaiseTask, workflowDef *model.Workflow) (*model.Error, error) {
+	if t.Raise.Error.Ref != nil {
 		notFoundErr := model.NewErrValidation(fmt.Errorf("%v error definition not found in 'uses'", t.Raise.Error.Ref), "")
-		if workflowDef.Use != nil && workflowDef.Use.Errors != nil {
+		if workflowDef != nil && workflowDef.Use != nil && workflowDef.Use.Errors != nil {
 			definition, ok := workflowDef.Use.Errors[*t.Raise.Error.Ref]
 			if !ok {
-				return notFoundErr
+				return nil, notFoundErr
 			}
-			t.Raise.Error.Definition = definition
-			return nil
+			return definition, nil
 		}
-		return notFoundErr
+		return nil, notFoundErr
 	}
-	return nil
+	return t.Raise.Error.Definition, nil
 }
 
 type RaiseTaskRunner struct {
-	Task     *model.RaiseTask
-	TaskName string
-}
-
-var raiseErrFuncMapping = map[string]func(error, string) *model.Error{
-	model.ErrorTypeAuthentication: model.NewErrAuthentication,
-	model.ErrorTypeValidation:     model.NewErrValidation,
-	model.ErrorTypeCommunication:  model.NewErrCommunication,
-	model.ErrorTypeAuthorization:  model.NewErrAuthorization,
-	model.ErrorTypeConfiguration:  model.NewErrConfiguration,
-	model.ErrorTypeExpression:     model.NewErrExpression,
-	model.ErrorTypeRuntime:        model.NewErrRuntime,
-	model.ErrorTypeTimeout:        model.NewErrTimeout,
+	Task       *model.RaiseTask
+	TaskName   string
+	definition *model.Error
 }
 
 func (r *RaiseTaskRunner) Run(input interface{}, taskSupport TaskSupport) (output interface{}, err error) {
-	output = input
-	// TODO: make this an external func so we can call it after getting the reference? Or we can get the reference from the workflow definition
-	var detailResult interface{}
-	detailResult, err = expr.TraverseAndEvaluateObj(r.Task.Raise.Error.Definition.Detail.AsObjectOrRuntimeExpr(), input, r.TaskName, taskSupport.GetContext())
+	definition := r.definition
+	if definition == nil {
+		if r.Task == nil {
+			return nil, model.NewErrValidation(fmt.Errorf("invalid RaiseTask %s", r.TaskName), r.TaskName)
+		}
+		definition, err = resolveErrorDefinition(r.Task, taskSupport.GetWorkflowDef())
+		if err != nil {
+			return nil, err
+		}
+		if definition == nil || definition.Type == nil {
+			return nil, model.NewErrValidation(fmt.Errorf("no error definition for RaiseTask %s", r.TaskName), r.TaskName)
+		}
+	}
+	// Instantiate an error for this execution. Reusable definitions must remain
+	// immutable across sequential and concurrent workflow instances.
+	raised := *definition
+	typeResult, err := expr.TraverseAndEvaluate(raised.Type.String(), input, taskSupport.GetContext())
 	if err != nil {
-		return nil, err
+		return nil, model.NewErrExpression(err, r.TaskName)
 	}
-
-	var titleResult interface{}
-	titleResult, err = expr.TraverseAndEvaluateObj(r.Task.Raise.Error.Definition.Title.AsObjectOrRuntimeExpr(), input, r.TaskName, taskSupport.GetContext())
-	if err != nil {
-		return nil, err
+	errorType, ok := typeResult.(string)
+	if !ok {
+		return nil, model.NewErrExpression(fmt.Errorf("error type must evaluate to a string"), r.TaskName)
 	}
-
-	instance := taskSupport.GetTaskReference()
-
-	var raiseErr *model.Error
-	if raiseErrF, ok := raiseErrFuncMapping[r.Task.Raise.Error.Definition.Type.String()]; ok {
-		raiseErr = raiseErrF(fmt.Errorf("%v", detailResult), instance)
-	} else {
-		raiseErr = r.Task.Raise.Error.Definition
-		raiseErr.Detail = model.NewStringOrRuntimeExpr(fmt.Sprintf("%v", detailResult))
-		raiseErr.Instance = &model.JsonPointerOrRuntimeExpression{Value: instance}
+	raised.Type = model.NewUriTemplate(errorType)
+	if raised.Detail != nil {
+		value, err := expr.TraverseAndEvaluateObj(raised.Detail.AsObjectOrRuntimeExpr(), input, r.TaskName, taskSupport.GetContext())
+		if err != nil {
+			return nil, err
+		}
+		raised.Detail = model.NewStringOrRuntimeExpr(fmt.Sprint(value))
 	}
-
-	raiseErr.Title = model.NewStringOrRuntimeExpr(fmt.Sprintf("%v", titleResult))
-	err = raiseErr
-
-	return output, err
+	if raised.Title != nil {
+		value, err := expr.TraverseAndEvaluateObj(raised.Title.AsObjectOrRuntimeExpr(), input, r.TaskName, taskSupport.GetContext())
+		if err != nil {
+			return nil, err
+		}
+		raised.Title = model.NewStringOrRuntimeExpr(fmt.Sprint(value))
+	}
+	raised.Instance = &model.JsonPointerOrRuntimeExpression{Value: taskSupport.GetTaskReference()}
+	return input, &raised
 }
 
 func (r *RaiseTaskRunner) GetTaskName() string {

@@ -146,6 +146,15 @@ func (s *Schema) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
+	if value, ok := raw["format"]; ok {
+		format, ok := value.(string)
+		if !ok {
+			return errors.New("invalid Schema: 'format' must be a string")
+		}
+		s.Format = format
+		s.ApplyDefaults()
+	}
+
 	// Check for "document"
 	if doc, ok := raw["document"]; ok {
 		// Determine if "document" is a string or an object
@@ -182,17 +191,20 @@ func (s *Schema) UnmarshalJSON(data []byte) error {
 
 // MarshalJSON for Schema marshals the correct field.
 func (s *Schema) MarshalJSON() ([]byte, error) {
-	s.ApplyDefaults()
+	format := s.Format
+	if format == "" {
+		format = DefaultSchema
+	}
 
 	if s.Document != nil {
 		return json.Marshal(map[string]interface{}{
-			"format":   s.Format,
+			"format":   format,
 			"document": s.Document,
 		})
 	}
 	if s.Resource != nil {
 		return json.Marshal(map[string]interface{}{
-			"format":   s.Format,
+			"format":   format,
 			"resource": s.Resource,
 		})
 	}

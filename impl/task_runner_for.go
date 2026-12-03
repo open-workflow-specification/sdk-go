@@ -77,7 +77,7 @@ func (f *ForTaskRunner) Run(input interface{}, taskSupport TaskSupport) (interfa
 			if f.Task.While != "" {
 				whileIsTrue, err := expr.TraverseAndEvaluateBool(f.Task.While, forOutput, taskSupport.GetContext())
 				if err != nil {
-					return nil, err
+					return nil, model.NewErrExpression(err, f.TaskName)
 				}
 				if !whileIsTrue {
 					break

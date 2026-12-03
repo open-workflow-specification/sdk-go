@@ -156,7 +156,7 @@ func TraverseAndEvaluateBool(runtimeExpr string, input interface{}, wfCtx contex
 	}
 	output, err := TraverseAndEvaluate(runtimeExpr, input, wfCtx)
 	if err != nil {
-		return false, nil
+		return false, err
 	}
 	if result, ok := output.(bool); ok {
 		return result, nil

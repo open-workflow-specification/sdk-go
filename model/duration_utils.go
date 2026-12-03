@@ -59,13 +59,23 @@ func inlineDurationToTime(inline *DurationInline) (time.Duration, error) {
 		return 0, fmt.Errorf("duration fields must be non-negative")
 	}
 
-	duration := (time.Duration(inline.Days) * 24 * time.Hour) +
-		(time.Duration(inline.Hours) * time.Hour) +
-		(time.Duration(inline.Minutes) * time.Minute) +
-		(time.Duration(inline.Seconds) * time.Second) +
-		(time.Duration(inline.Milliseconds) * time.Millisecond)
-
-	return duration, nil
+	var total time.Duration
+	for _, part := range []struct {
+		value int32
+		unit  time.Duration
+	}{
+		{inline.Days, 24 * time.Hour},
+		{inline.Hours, time.Hour},
+		{inline.Minutes, time.Minute},
+		{inline.Seconds, time.Second},
+		{inline.Milliseconds, time.Millisecond},
+	} {
+		if int64(part.value) > (math.MaxInt64-int64(total))/int64(part.unit) {
+			return 0, fmt.Errorf("duration overflows time.Duration")
+		}
+		total += time.Duration(part.value) * part.unit
+	}
+	return total, nil
 }
 
 func iso8601DurationToTime(expression string, now time.Time) (time.Duration, error) {

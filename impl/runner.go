@@ -93,6 +93,14 @@ func (wr *workflowRunnerImpl) GetTaskReference() string {
 	return wr.RunnerCtx.GetTaskReference()
 }
 
+func (wr *workflowRunnerImpl) SetTaskReference(reference string) {
+	wr.RunnerCtx.SetTaskReference(reference)
+}
+
+func (wr *workflowRunnerImpl) ClearTaskContext() {
+	wr.RunnerCtx.ClearTaskContext()
+}
+
 func (wr *workflowRunnerImpl) SetTaskRawInput(input interface{}) {
 	wr.RunnerCtx.SetTaskRawInput(input)
 }
@@ -158,6 +166,9 @@ func (wr *workflowRunnerImpl) Run(input interface{}) (output interface{}, err er
 	}
 	wr.RunnerCtx.SetStartedAt(time.Now())
 	output, err = doRunner.Run(wr.RunnerCtx.GetInput(), wr)
+	if endedOutput, ended := workflowEndOutput(err); ended {
+		output, err = endedOutput, nil
+	}
 	if err != nil {
 		return nil, err
 	}

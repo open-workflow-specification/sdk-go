@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -119,6 +120,27 @@ func GetWorkflowContext(ctx context.Context) (WorkflowContext, error) {
 		return nil, ErrWorkflowContextNotFound
 	}
 	return wfCtx, nil
+}
+
+// PushTaskContext gives a nested task list its own task metadata. The returned
+// function restores the enclosing task's metadata without copying workflow data.
+func PushTaskContext(parent context.Context) func() {
+	wf, ok := parent.Value(runnerCtxKey).(*workflowContext)
+	if !ok {
+		return func() {}
+	}
+	wf.mu.Lock()
+	saved := wf.taskDescriptor
+	wf.taskDescriptor = maps.Clone(saved)
+	if task, ok := saved[varsTask].(map[string]interface{}); ok {
+		wf.taskDescriptor[varsTask] = maps.Clone(task)
+	}
+	wf.mu.Unlock()
+	return func() {
+		wf.mu.Lock()
+		defer wf.mu.Unlock()
+		wf.taskDescriptor = saved
+	}
 }
 
 func (ctx *workflowContext) Clone() WorkflowContext {

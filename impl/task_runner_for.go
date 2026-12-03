@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/open-workflow-specification/sdk-go/v4/impl/ctx"
 	"github.com/open-workflow-specification/sdk-go/v4/impl/expr"
 	"github.com/open-workflow-specification/sdk-go/v4/model"
 )
@@ -37,6 +38,7 @@ func NewForTaskRunner(taskName string, task *model.ForTask) (*ForTaskRunner, err
 	if err != nil {
 		return nil, err
 	}
+	doRunner.nested = true
 
 	return &ForTaskRunner{
 		Task:     task,
@@ -54,14 +56,26 @@ type ForTaskRunner struct {
 func (f *ForTaskRunner) Run(input interface{}, taskSupport TaskSupport) (interface{}, error) {
 	each := sanitizeForVariable(f.Task.For.Each, forTaskDefaultEach)
 	at := sanitizeForVariable(f.Task.For.At, forTaskDefaultAt)
-	defer taskSupport.RemoveLocalExprVars(each, at)
+	restore := make(map[string]interface{})
+	if workflowCtx, err := ctx.GetWorkflowContext(taskSupport.GetContext()); err == nil {
+		vars := workflowCtx.GetVars()
+		for _, name := range []string{each, at} {
+			if value, ok := vars[name]; ok {
+				restore[name] = value
+			}
+		}
+	}
+	defer func() {
+		taskSupport.RemoveLocalExprVars(each, at)
+		taskSupport.AddLocalExprVars(restore)
+	}()
 	var inValue interface{}
 	if f.Task.For.In != nil {
 		inValue = f.Task.For.In.GetValue()
 	}
 	in, err := expr.TraverseAndEvaluate(inValue, input, taskSupport.GetContext())
 	if err != nil {
-		return nil, err
+		return nil, model.NewErrExpression(err, f.TaskName)
 	}
 
 	forOutput := input
@@ -69,6 +83,9 @@ func (f *ForTaskRunner) Run(input interface{}, taskSupport TaskSupport) (interfa
 	switch rv.Kind() {
 	case reflect.Slice, reflect.Array:
 		for i := 0; i < rv.Len(); i++ {
+			if contextErr := taskSupport.GetContext().Err(); contextErr != nil {
+				return nil, wrapContextError(contextErr, f.TaskName)
+			}
 			item := rv.Index(i).Interface()
 
 			if forOutput, err = f.processForItem(i, item, taskSupport, forOutput, each, at); err != nil {
@@ -77,7 +94,7 @@ func (f *ForTaskRunner) Run(input interface{}, taskSupport TaskSupport) (interfa
 			if f.Task.While != "" {
 				whileIsTrue, err := expr.TraverseAndEvaluateBool(f.Task.While, forOutput, taskSupport.GetContext())
 				if err != nil {
-					return nil, err
+					return nil, model.NewErrExpression(err, f.TaskName)
 				}
 				if !whileIsTrue {
 					break

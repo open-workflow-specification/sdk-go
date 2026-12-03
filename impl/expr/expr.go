@@ -25,10 +25,13 @@ import (
 )
 
 func TraverseAndEvaluateWithVars(node interface{}, input interface{}, variables map[string]interface{}, nodeContext context.Context) (interface{}, error) {
+	if variables == nil {
+		variables = make(map[string]interface{})
+	}
 	if err := mergeContextInVars(nodeContext, variables); err != nil {
 		return nil, err
 	}
-	return traverseAndEvaluate(node, input, variables)
+	return traverseAndEvaluate(node, input, variables, nodeContext)
 }
 
 // TraverseAndEvaluate recursively evaluates expressions without modifying the template.
@@ -36,7 +39,7 @@ func TraverseAndEvaluate(node interface{}, input interface{}, nodeContext contex
 	return TraverseAndEvaluateWithVars(node, input, map[string]interface{}{}, nodeContext)
 }
 
-func traverseAndEvaluate(node interface{}, input interface{}, variables map[string]interface{}) (interface{}, error) {
+func traverseAndEvaluate(node interface{}, input interface{}, variables map[string]interface{}, nodeContext context.Context) (interface{}, error) {
 	switch v := node.(type) {
 	case map[string]interface{}:
 		if v == nil {
@@ -44,7 +47,7 @@ func traverseAndEvaluate(node interface{}, input interface{}, variables map[stri
 		}
 		result := make(map[string]interface{}, len(v))
 		for key, value := range v {
-			evaluatedValue, err := traverseAndEvaluate(value, input, variables)
+			evaluatedValue, err := traverseAndEvaluate(value, input, variables, nodeContext)
 			if err != nil {
 				return nil, err
 			}
@@ -58,7 +61,7 @@ func traverseAndEvaluate(node interface{}, input interface{}, variables map[stri
 		}
 		result := make([]interface{}, len(v))
 		for i, value := range v {
-			evaluatedValue, err := traverseAndEvaluate(value, input, variables)
+			evaluatedValue, err := traverseAndEvaluate(value, input, variables, nodeContext)
 			if err != nil {
 				return nil, err
 			}
@@ -69,7 +72,7 @@ func traverseAndEvaluate(node interface{}, input interface{}, variables map[stri
 	case string:
 		// Check if the string is a runtime expression (e.g., ${ .some.path })
 		if model.IsStrictExpr(v) {
-			return evaluateJQExpression(model.SanitizeExpr(v), input, variables)
+			return evaluateJQExpression(model.SanitizeExpr(v), input, variables, nodeContext)
 		}
 		return v, nil
 
@@ -80,7 +83,7 @@ func traverseAndEvaluate(node interface{}, input interface{}, variables map[stri
 }
 
 // evaluateJQExpression evaluates a jq expression against a given JSON input
-func evaluateJQExpression(expression string, input interface{}, variables map[string]interface{}) (interface{}, error) {
+func evaluateJQExpression(expression string, input interface{}, variables map[string]interface{}, nodeContext context.Context) (interface{}, error) {
 	query, err := gojq.Parse(expression)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse jq expression: %s, error: %w", expression, err)
@@ -94,7 +97,7 @@ func evaluateJQExpression(expression string, input interface{}, variables map[st
 		return nil, fmt.Errorf("failed to compile jq expression: %s, error: %w", expression, err)
 	}
 
-	iter := code.Run(input, values...)
+	iter := code.RunWithContext(nodeContext, input, values...)
 	result, ok := iter.Next()
 	if !ok {
 		return nil, errors.New("no result from jq evaluation")
@@ -156,7 +159,7 @@ func TraverseAndEvaluateBool(runtimeExpr string, input interface{}, wfCtx contex
 	}
 	output, err := TraverseAndEvaluate(runtimeExpr, input, wfCtx)
 	if err != nil {
-		return false, nil
+		return false, err
 	}
 	if result, ok := output.(bool); ok {
 		return result, nil

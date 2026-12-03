@@ -16,9 +16,7 @@ package impl
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/open-workflow-specification/sdk-go/v4/model"
 )
@@ -29,11 +27,25 @@ func NewForkTaskRunner(taskName string, task *model.ForkTask, workflowDef *model
 	}
 
 	var runners []TaskRunner
-	for _, branchItem := range *task.Fork.Branches {
-		r, err := NewTaskRunner(branchItem.Key, branchItem.Task, workflowDef)
+	for i, branchItem := range *task.Fork.Branches {
+		if branchItem == nil || branchItem.Task == nil {
+			return nil, model.NewErrValidation(fmt.Errorf("invalid branch in Fork task %s", taskName), taskName)
+		}
+		if switchTask, ok := branchItem.Task.(*model.SwitchTask); ok {
+			if switchTask == nil {
+				return nil, model.NewErrValidation(fmt.Errorf("invalid switch branch in Fork task %s", taskName), taskName)
+			}
+		} else if _, err := NewTaskRunner(branchItem.Key, branchItem.Task, workflowDef); err != nil {
+			return nil, err
+		}
+		branch := model.TaskList{branchItem}
+		r, err := NewDoTaskRunner(&branch)
 		if err != nil {
 			return nil, err
 		}
+		r.nested = true
+		r.scope = "/fork/branches"
+		r.offset = i
 		runners = append(runners, r)
 	}
 
@@ -59,64 +71,56 @@ func (f ForkTaskRunner) Run(input interface{}, parentSupport TaskSupport) (inter
 	cancelCtx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
+	if err := parentCtx.Err(); err != nil {
+		return nil, wrapContextError(err, f.TaskName)
+	}
 	n := len(f.BranchRunners)
-	results := make([]interface{}, n)
-	errs := make(chan error, n)
+	if n == 0 {
+		return nil, model.NewErrValidation(fmt.Errorf("fork has no branches"), f.TaskName)
+	}
 	type branchResult struct {
+		index  int
 		output interface{}
 		err    error
 	}
-	// Each branch can report after the competing fork has already returned.
 	resultCh := make(chan branchResult, n)
-
-	var wg sync.WaitGroup
-
 	for i, runner := range f.BranchRunners {
-		wg.Add(1)
-		go func(i int, runner TaskRunner) {
-			defer wg.Done()
-			// **Isolate context** for each branch!
+		go func() {
 			branchSupport := parentSupport.CloneWithContext(cancelCtx)
-
-			select {
-			case <-cancelCtx.Done():
+			if cancelCtx.Err() != nil {
 				return
-			default:
 			}
-
 			out, err := runner.Run(input, branchSupport)
-			if f.Task.Fork.Compete {
-				resultCh <- branchResult{output: out, err: err}
-				return
-			}
-			if err != nil {
-				errs <- err
-				return
-			}
-			results[i] = out
-		}(i, runner)
+			resultCh <- branchResult{index: i, output: out, err: err}
+		}()
 	}
 
-	if f.Task.Fork.Compete {
+	results := make([]interface{}, n)
+	var firstError error
+	for range n {
 		var result branchResult
 		select {
 		case result = <-resultCh:
 		case <-parentCtx.Done():
+			return nil, wrapContextError(parentCtx.Err(), f.TaskName)
 		}
 		if err := parentCtx.Err(); err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return nil, model.NewErrTimeout(err, f.TaskName)
-			}
-			return nil, model.NewErrRuntime(err, f.TaskName)
+			return nil, wrapContextError(err, f.TaskName)
 		}
-		return result.output, result.err
+		if f.Task.Fork.Compete {
+			return result.output, result.err
+		}
+		if output, ended := workflowEndOutput(result.err); ended {
+			return output, result.err
+		}
+		if result.err != nil && firstError == nil {
+			firstError = result.err
+		}
+		results[result.index] = result.output
 	}
-
-	wg.Wait()
-	select {
-	case err := <-errs:
-		return nil, err
-	default:
+	if firstError != nil {
+		return nil, firstError
 	}
 	return results, nil
+
 }

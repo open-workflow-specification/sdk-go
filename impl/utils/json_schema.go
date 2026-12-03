@@ -29,10 +29,12 @@ func validateJSONSchema(data interface{}, schema *model.Schema) error {
 		return nil
 	}
 
-	schema.ApplyDefaults()
-
-	if schema.Format != model.DefaultSchema {
-		return fmt.Errorf("unsupported schema format: '%s'", schema.Format)
+	format := schema.Format
+	if format == "" {
+		format = model.DefaultSchema
+	}
+	if format != model.DefaultSchema {
+		return fmt.Errorf("unsupported schema format: '%s'", format)
 	}
 
 	var schemaJSON string

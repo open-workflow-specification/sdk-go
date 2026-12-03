@@ -110,6 +110,9 @@ func (d *DoTaskRunner) runTasks(input interface{}, taskSupport TaskSupport) (out
 		if contextErr := taskSupport.GetContext().Err(); contextErr != nil {
 			return nil, wrapContextError(contextErr, currentTask.Key)
 		}
+		if scoped, ok := taskSupport.(interface{ ClearTaskContext() }); ok {
+			scoped.ClearTaskContext()
+		}
 		if err = taskSupport.SetTaskDef(currentTask); err != nil {
 			return nil, err
 		}
@@ -117,6 +120,8 @@ func (d *DoTaskRunner) runTasks(input interface{}, taskSupport TaskSupport) (out
 		if err = setTaskReference(taskSupport, currentTask.Key, reference); err != nil {
 			return nil, err
 		}
+		taskSupport.SetTaskName(currentTask.Key)
+		taskSupport.SetTaskRawInput(input)
 
 		if shouldRun, err := d.shouldRunTask(input, taskSupport, currentTask); err != nil {
 			return output, err
@@ -261,8 +266,6 @@ func (d *DoTaskRunner) runTask(input interface{}, taskSupport TaskSupport, runne
 	taskName := item.Key
 
 	taskSupport.SetTaskStartedAt(time.Now())
-	taskSupport.SetTaskRawInput(input)
-	taskSupport.SetTaskName(taskName)
 
 	if task.Input != nil {
 		if input, err = d.processTaskInput(task, input, taskSupport, taskName); err != nil {

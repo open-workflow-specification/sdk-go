@@ -413,3 +413,39 @@ func TestForkTaskRunner_RejectsUnsupportedBranchAtConstruction(t *testing.T) {
 	_, err := NewForkTaskRunner("fork", &model.ForkTask{Fork: model.ForkTaskConfiguration{Branches: &branches}}, nil)
 	require.ErrorContains(t, err, "unsupported task type")
 }
+
+func TestWorkflowRunner_ConditionUsesCurrentTaskMetadata(t *testing.T) {
+	workflow := executionWorkflow(t, `do:
+  - first:
+      set:
+        value: 1
+  - checked:
+      if: '${ $task.name == "checked" and $task.input.value == 1 and ($task | has("output") | not) }'
+      set:
+        value: 2
+`)
+	runner, err := NewDefaultRunner(workflow)
+	require.NoError(t, err)
+	output, err := runner.Run(nil)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"value": float64(2)}, output)
+}
+
+func TestWorkflowRunner_InputDoesNotSeePreviousTaskOutput(t *testing.T) {
+	workflow := executionWorkflow(t, `do:
+  - first:
+      set:
+        value: 1
+  - checked:
+      input:
+        from:
+          stale: '${ $task | has("output") }'
+      set:
+        stale: '${ .stale }'
+`)
+	runner, err := NewDefaultRunner(workflow)
+	require.NoError(t, err)
+	output, err := runner.Run(nil)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{"stale": false}, output)
+}

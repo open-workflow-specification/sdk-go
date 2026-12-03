@@ -97,6 +97,10 @@ func (wr *workflowRunnerImpl) SetTaskReference(reference string) {
 	wr.RunnerCtx.SetTaskReference(reference)
 }
 
+func (wr *workflowRunnerImpl) ClearTaskContext() {
+	wr.RunnerCtx.ClearTaskContext()
+}
+
 func (wr *workflowRunnerImpl) SetTaskRawInput(input interface{}) {
 	wr.RunnerCtx.SetTaskRawInput(input)
 }

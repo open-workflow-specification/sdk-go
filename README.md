@@ -138,7 +138,7 @@ The table below lists the current state of this implementation. This table is a 
 | Task Set | ✅ | 
 | Task Switch | ✅ | 
 | Task Try | ❌ | 
-| Task Wait | ❌ |
+| Task Wait | ✅ |
 | Lifecycle Events | 🟡 |
 | External Resource | ❌ |
 | Authentication | ❌ |

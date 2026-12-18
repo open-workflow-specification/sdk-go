@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/google/uuid v1.6.0
-	github.com/itchyny/gojq v0.12.20
+	github.com/itchyny/gojq v0.12.21
 	github.com/stretchr/testify v1.12.1
 	github.com/tidwall/gjson v1.21.3
 	github.com/xeipuuv/gojsonschema v1.2.0
